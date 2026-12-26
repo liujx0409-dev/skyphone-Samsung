@@ -217,6 +217,8 @@ class OverlayService : Service() {
 
     internal fun beginTalk(source: TalkGate.Source): Boolean {
         if (!quickTalk || !created || rtcClient == null ||
+            SkyAccessibilityService.instance == null ||
+            getSystemService(android.net.ConnectivityManager::class.java).activeNetwork == null ||
             !getSystemService(PowerManager::class.java).isInteractive ||
             getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
             !gate.begin(source, status == SessionStatus.CONNECTED || status == SessionStatus.EXECUTING)) return false
@@ -299,6 +301,8 @@ class OverlayService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         val text = when {
             next == SessionStatus.CONNECTING -> next.label
+            quickTalk && gate.interrupted -> "网络中断 · 已静音"
+            quickTalk && muted && next == SessionStatus.EXECUTING -> "执行中 · 已静音"
             quickTalk && muted -> "按住说话 · 已静音"
             muted -> "已静音"
             else -> next.label
@@ -473,7 +477,9 @@ class OverlayService : Service() {
                     return@launch fail("Root 输入已断开，请检查授权后重试", "root_disconnected")
                 }
                 if (rtcClient !== rtc) return@launch
-                when (recovery.tick(SystemClock.elapsedRealtime(), network.activeNetwork != null)) {
+                val online = network.activeNetwork != null
+                if (quickTalk && !online) endTalk()
+                when (recovery.tick(SystemClock.elapsedRealtime(), online)) {
                     ReconnectPolicy.Action.CONNECT -> connect()
                     ReconnectPolicy.Action.REPLACE -> detachPeer()
                     ReconnectPolicy.Action.GIVE_UP -> return@launch fail("重连超时，请检查网络后重新共享")
@@ -494,6 +500,7 @@ class OverlayService : Service() {
 
     private fun detachPeer() {
         endTalk()
+        gate = TalkGate()
         OverlayLog.i("Network interrupted; retaining projection for reconnect")
         created = false
         negotiatedMarks = false
@@ -601,13 +608,25 @@ class OverlayService : Service() {
                 }
                 commandChannel.trySend(work)
             }
-            is RtcEvent.StateChanged -> when (event.state.substringAfter(": ")) {
-                "FAILED" -> retry()
-                "DISCONNECTED" -> {
-                    endTalk()
-                    recovery.network(false, SystemClock.elapsedRealtime())
+            is RtcEvent.StateChanged -> {
+                val channel = event.state.substringBefore(": ")
+                when (event.state.substringAfter(": ")) {
+                    "FAILED" -> retry()
+                    "DISCONNECTED" -> {
+                        gate.transport(channel, false)
+                        endTalk()
+                        if (quickTalk && status.active) setStatus(status)
+                        recovery.network(false, SystemClock.elapsedRealtime())
+                    }
+                    "CONNECTED", "COMPLETED" -> {
+                        val wasInterrupted = gate.interrupted
+                        gate.transport(channel, true)
+                        if (!gate.interrupted) {
+                            recovery.network(true, SystemClock.elapsedRealtime())
+                            if (quickTalk && wasInterrupted && status.active) setStatus(status)
+                        }
+                    }
                 }
-                "CONNECTED", "COMPLETED" -> recovery.network(true, SystemClock.elapsedRealtime())
             }
             RtcEvent.ChannelLost -> retry()
             is RtcEvent.InputAccepted -> interruptScroll()
@@ -630,7 +649,7 @@ class OverlayService : Service() {
         resetStatus = null
         rtc.firstAction()
         val needsStatus = updates.any { CommandExecutor.isPhysicalCommand(it.command) }
-        if (needsStatus && sampled && created) setStatus(SessionStatus.EXECUTING)
+        if (needsStatus && (sampled || quickTalk) && created) setStatus(SessionStatus.EXECUTING)
         val batch = try {
             ex.executeBatch(updates, receivedAtMs)
         } catch (e: kotlinx.coroutines.CancellationException) {

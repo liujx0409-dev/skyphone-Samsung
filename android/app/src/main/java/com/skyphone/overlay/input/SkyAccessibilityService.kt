@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import com.skyphone.overlay.service.OverlayService
 import com.skyphone.overlay.service.TalkGate
+import com.skyphone.overlay.service.VolumePress
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.InputMethod
 import android.content.ClipData
@@ -62,10 +63,10 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
     @Volatile
     private var lastTextTarget: TextTarget? = null
 
-    private var pressedAt: Long? = null
+    private var volume = VolumePress()
 
     internal fun filterTalkKey(enable: Boolean) {
-        if (!enable) pressedAt = null
+        if (!enable) volume = VolumePress()
         val info = serviceInfo ?: return
         val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         info.flags = if (enable) info.flags or flag else info.flags and flag.inv()
@@ -76,23 +77,15 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
         if (event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
         val voice = OverlayService.instance ?: return false
         if (!voice.quickTalk) return false
-        when (event.action) {
-            KeyEvent.ACTION_DOWN -> {
-                if (event.repeatCount == 0 && !event.isCanceled) {
-                    if (pressedAt != null) voice.endTalk(TalkGate.Source.VOLUME)
-                    pressedAt = event.downTime
-                    voice.beginTalk(TalkGate.Source.VOLUME)
-                }
-                return pressedAt == event.downTime
-            }
-            KeyEvent.ACTION_UP -> {
-                if (pressedAt != event.downTime) return false
-                pressedAt = null
-                voice.endTalk(TalkGate.Source.VOLUME)
-                return true
-            }
-            else -> return false
+        if (event.isCanceled || event.action == KeyEvent.ACTION_UP) {
+            if (!volume.up(event.downTime)) return false
+            voice.endTalk(TalkGate.Source.VOLUME)
+            return true
         }
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+        return volume.down(event.downTime, event.repeatCount != 0,
+            begin = { voice.beginTalk(TalkGate.Source.VOLUME) },
+            release = { voice.endTalk(TalkGate.Source.VOLUME) })
     }
 
     override fun onServiceConnected() {
