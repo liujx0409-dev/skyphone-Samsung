@@ -23,7 +23,7 @@ jobs:
         working-directory: android
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Prepare JDK 21 and Android SDK 36
@@ -58,7 +58,7 @@ jobs:
         run: bash ci/smoke-android.sh
       - name: Keep requested debug APK for one day
         if: contains(github.event.head_commit.message, '[apk-1d]')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Skyphone-Samsung-debug-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk

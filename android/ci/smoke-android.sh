@@ -4,13 +4,21 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 image='system-images;android-36;google_apis;x86_64'
+export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 sdkmanager 'emulator' 'platform-tools' "$image" > "$RUNNER_TEMP/android-sdk.log"
-echo no | avdmanager create avd -n samsung_smoke -k "$image"
+avd="$ANDROID_AVD_HOME/samsung_smoke.avd"
+avdmanager create avd -n samsung_smoke -k "$image" -p "$avd" -d pixel_6
+test -s "$avd/config.ini"
+if [[ ! -s "$ANDROID_AVD_HOME/samsung_smoke.ini" ]]; then
+    printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$avd" > "$ANDROID_AVD_HOME/samsung_smoke.ini"
+fi
+emulator -list-avds | grep -x samsung_smoke
 if [[ ! -w /dev/kvm ]]; then
     sudo chown "$(id -u)" /dev/kvm
 fi
 emulator -avd samsung_smoke -port 5554 -no-snapshot -no-window -no-boot-anim -no-audio \
-    -gpu swiftshader_indirect -no-metrics -camera-back none -camera-front none \
+    -gpu swiftshader -no-metrics -camera-back none -camera-front none \
     > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
