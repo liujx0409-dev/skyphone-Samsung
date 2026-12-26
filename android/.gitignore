@@ -10,3 +10,4 @@ auth.json
 *auth*.json
 *.keystore
 *.jks
+.kotlin/

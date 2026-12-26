@@ -65,6 +65,7 @@ class OverlayService : Service() {
         private const val STOP = "voice.stop"
         private const val MUTE = "voice.mute"
 
+        const val EXTRA_QUICK = "quick_talk"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         private const val CHANNEL_ID = "skyphone_voice"
@@ -116,6 +117,11 @@ class OverlayService : Service() {
     private var permissions = 0L
     private var recovery = ReconnectPolicy()
     private var watchdog: Job? = null
+    var quickTalk = false
+        private set
+    private var gate = TalkGate()
+    private val releaseTalk = Runnable { endTalk() }
+    private val endQuick = Runnable { if (quickTalk) stopSession("user_stop") }
     var muted = false
         private set
     private var mediaProjection: MediaProjection? = null
@@ -179,6 +185,9 @@ class OverlayService : Service() {
             STOP -> stopSession("user_stop")
             MUTE -> if (status.active) toggleMute() else stopSelf()
             ACTION_START_SESSION -> if (!status.active) {
+                quickTalk = intent.getBooleanExtra(EXTRA_QUICK, false)
+                gate = TalkGate()
+                muted = quickTalk
                 opened = intent.getLongExtra("opened", SystemClock.elapsedRealtime())
                 permissions = intent.getLongExtra("permissions", 0)
                 startupJob = scope.launch {
@@ -206,7 +215,31 @@ class OverlayService : Service() {
         return START_NOT_STICKY
     }
 
+    internal fun beginTalk(source: TalkGate.Source): Boolean {
+        if (!quickTalk || !created || rtcClient == null ||
+            !getSystemService(PowerManager::class.java).isInteractive ||
+            getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ||
+            !gate.begin(source, status == SessionStatus.CONNECTED || status == SessionStatus.EXECUTING)) return false
+        handler.postDelayed(releaseTalk, 30_000L)
+        muted = false
+        rtcClient?.setMuted(false)
+        overlay?.setMuted(false)
+        setStatus(status)
+        return true
+    }
+
+    internal fun endTalk(source: TalkGate.Source? = null) {
+        if (!quickTalk || !gate.end(source)) return
+        handler.removeCallbacks(releaseTalk)
+        muted = true
+        rtcClient?.setMuted(true)
+        rtcClient?.duck(false)
+        overlay?.setMuted(true)
+        if (status.active) setStatus(status)
+    }
+
     fun toggleMute() {
+        if (quickTalk) return
         if (!status.active || status == SessionStatus.CONNECTING) return
         muted = !muted
         overlay?.setMuted(muted)
@@ -264,7 +297,13 @@ class OverlayService : Service() {
     private fun setStatus(next: SessionStatus) {
         status = next
         val nm = getSystemService(NotificationManager::class.java)
-        runCatching { nm.notify(NOTIF_ID, buildNotification(if (muted) "已静音" else next.label)) }
+        val text = when {
+            next == SessionStatus.CONNECTING -> next.label
+            quickTalk && muted -> "按住说话 · 已静音"
+            muted -> "已静音"
+            else -> next.label
+        }
+        runCatching { nm.notify(NOTIF_ID, buildNotification(text)) }
     }
 
     private suspend fun startSession(resultCode: Int, data: Intent, receipt: String?) {
@@ -272,7 +311,12 @@ class OverlayService : Service() {
         accountRejected = false
         failure = ""
         lastStopReason = ""
-        muted = false
+        if (quickTalk) {
+            handler.postDelayed(endQuick, 180_000L)
+            if (getSharedPreferences("skyphone_prefs", MODE_PRIVATE).getBoolean(ROOT_MODE, false))
+                return fail("按住说话需要无障碍操作方式")
+            SkyAccessibilityService.instance?.filterTalkKey(true)
+        }
         created = false
         negotiatedMarks = false
         sampled = false
@@ -332,6 +376,7 @@ class OverlayService : Service() {
             } else handler.post { if (rtcClient === rtc) onRtcEvent(event) }
         }
         rtcClient = rtc
+        if (quickTalk) rtc.preparePushToTalk()
         val (helper, observer) = rtc.createCapturerObserver()
         val densityDpi = resources.displayMetrics.densityDpi
         val cap = ProjectionCapturer(projection, densityDpi, rootMode = root != null)
@@ -415,6 +460,10 @@ class OverlayService : Service() {
             while (rtcClient === rtc) {
                 delay(200)
                 if (rtcClient !== rtc) return@launch
+                if (quickTalk && (!pm.isInteractive ||
+                    getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked)) {
+                    return@launch stopSession("user_stop")
+                }
                 if (getSystemService(android.media.AudioManager::class.java).isMicrophoneMute) {
                     return@launch fail("麦克风已被系统关闭，请开启后重试", "mic_muted")
                 }
@@ -444,6 +493,7 @@ class OverlayService : Service() {
     }
 
     private fun detachPeer() {
+        endTalk()
         OverlayLog.i("Network interrupted; retaining projection for reconnect")
         created = false
         negotiatedMarks = false
@@ -461,13 +511,14 @@ class OverlayService : Service() {
     }
 
     private fun ready() {
-        if (!created || !sampled || status != SessionStatus.CONNECTING) return
+        if (!created || (!sampled && !quickTalk) || status != SessionStatus.CONNECTING) return
         val now = SystemClock.elapsedRealtime()
         val firstReadyAt = recovery.ready(now)
         overlay?.startTimer(firstReadyAt)
         val elapsed = now - opened
         OverlayLog.i("voice readyMs=$elapsed permissionsMs=$permissions netStartMs=${elapsed - permissions}")
         setStatus(SessionStatus.CONNECTED)
+        if (quickTalk) android.widget.Toast.makeText(this, "屏幕共享中 · 按住音量减说话，松开停麦", android.widget.Toast.LENGTH_SHORT).show()
         renegotiateAnnotationsIfNeeded()
     }
 
@@ -552,7 +603,10 @@ class OverlayService : Service() {
             }
             is RtcEvent.StateChanged -> when (event.state.substringAfter(": ")) {
                 "FAILED" -> retry()
-                "DISCONNECTED" -> recovery.network(false, SystemClock.elapsedRealtime())
+                "DISCONNECTED" -> {
+                    endTalk()
+                    recovery.network(false, SystemClock.elapsedRealtime())
+                }
                 "CONNECTED", "COMPLETED" -> recovery.network(true, SystemClock.elapsedRealtime())
             }
             RtcEvent.ChannelLost -> retry()
@@ -596,6 +650,10 @@ class OverlayService : Service() {
             )
         } else {
             OverlayLog.w("Failed to send ${batch.results.size} command results on DataChannel")
+        }
+        if (quickTalk && gate.shouldClose(batch.stopRequested, batch.hangupRequested)) {
+            stopSession("computer_hangup")
+            return
         }
         if (batch.hangupRequested) {
             OverlayLog.i("Received computer.hangup from model; ending session gracefully")
@@ -665,6 +723,13 @@ class OverlayService : Service() {
     }
 
     fun stopSession(reason: String) {
+        handler.removeCallbacks(endQuick)
+        handler.removeCallbacks(releaseTalk)
+        if (quickTalk) {
+            endTalk()
+            quickTalk = false
+            runCatching { SkyAccessibilityService.instance?.filterTalkKey(false) }
+        }
         OverlayLog.i("Stopping session reason=$reason")
         dismissOverlay()
         negotiatedMarks = false
@@ -728,7 +793,7 @@ class OverlayService : Service() {
             Intent(this, OverlayService::class.java).setAction(action), flags)
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Skyphone · $text")
-            .setContentText("正在共享屏幕")
+            .setContentText(if (quickTalk) "共享屏幕中 · 按住音量减说话 · 最长 3 分钟" else "正在共享屏幕")
             .setSmallIcon(R.drawable.mark)
             .setOngoing(true)
             .setColor(Color.BLACK)
@@ -742,7 +807,7 @@ class OverlayService : Service() {
                     // NotificationCompat.EXTRA_REQUEST_PROMOTED_ONGOING (platform constant hidden in SDK 36).
                     extras.putBoolean("android.requestPromotedOngoing", true)
                 }
-                if (status != SessionStatus.CONNECTING && text != "连接中") addAction(Notification.Action.Builder(null,
+                if (!quickTalk && status != SessionStatus.CONNECTING && text != "连接中") addAction(Notification.Action.Builder(null,
                     if (muted) "恢复麦克风" else "静音", control(MUTE)).build())
                 addAction(Notification.Action.Builder(null, "停止", control(STOP)).build())
             }

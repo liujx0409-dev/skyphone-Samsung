@@ -1,6 +1,9 @@
 package com.skyphone.overlay.input
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import com.skyphone.overlay.service.OverlayService
+import com.skyphone.overlay.service.TalkGate
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.InputMethod
 import android.content.ClipData
@@ -59,9 +62,43 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
     @Volatile
     private var lastTextTarget: TextTarget? = null
 
+    private var pressedAt: Long? = null
+
+    internal fun filterTalkKey(enable: Boolean) {
+        if (!enable) pressedAt = null
+        val info = serviceInfo ?: return
+        val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        info.flags = if (enable) info.flags or flag else info.flags and flag.inv()
+        serviceInfo = info
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        val voice = OverlayService.instance ?: return false
+        if (!voice.quickTalk) return false
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0 && !event.isCanceled) {
+                    if (pressedAt != null) voice.endTalk(TalkGate.Source.VOLUME)
+                    pressedAt = event.downTime
+                    voice.beginTalk(TalkGate.Source.VOLUME)
+                }
+                return pressedAt == event.downTime
+            }
+            KeyEvent.ACTION_UP -> {
+                if (pressedAt != event.downTime) return false
+                pressedAt = null
+                voice.endTalk(TalkGate.Source.VOLUME)
+                return true
+            }
+            else -> return false
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        if (OverlayService.instance?.quickTalk == true) filterTalkKey(true)
         OverlayLog.i("AccessibilityService connected (canPerformGestures=true)")
         onConnectionChanged?.invoke(true)
     }
@@ -74,10 +111,12 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
     }
 
     override fun onInterrupt() {
+        OverlayService.instance?.endTalk()
         OverlayLog.w("AccessibilityService onInterrupt")
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        OverlayService.instance?.endTalk()
         if (instance === this) instance = null
         lastTextTarget = null
         OverlayLog.w("AccessibilityService unbound")
@@ -86,6 +125,7 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
     }
 
     override fun onDestroy() {
+        OverlayService.instance?.endTalk()
         if (instance === this) instance = null
         lastTextTarget = null
         onConnectionChanged?.invoke(false)

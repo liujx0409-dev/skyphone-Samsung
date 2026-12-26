@@ -97,6 +97,13 @@ class SkydiveRtcClient(
 
     private var releaseMic: Job? = null
 
+    // Unlike the continuous mode's soft mute, also stop the WebRTC recorder.
+    private var pushToTalk = false
+    fun preparePushToTalk() {
+        pushToTalk = true
+        setMuted(true)
+    }
+
     // All track changes and disposal run on the service's main thread.
     fun setMuted(value: Boolean, stopping: Boolean = false) {
         releaseMic?.cancel()
@@ -104,6 +111,11 @@ class SkydiveRtcClient(
         muted = value
         meter.setMuted(value)
         audioDeviceModule?.setMicrophoneMute(value)
+        if (pushToTalk) {
+            audioTrack?.setEnabled(!value)
+            peerConnection?.setAudioRecording(!value)
+            return
+        }
         if (value && !stopping) {
             // ADM already zeroes PCM. Abrupt RTP suspension can leave the receiver's
             // jitter buffer holding the last syllable until the next unmute.
@@ -275,7 +287,10 @@ class SkydiveRtcClient(
                 val loud = !muted && TurnMeter.audible(ByteBuffer.wrap(samples.data), 700)
                 meter.input(SystemClock.elapsedRealtime(), loud)?.let { onEvent(RtcEvent.Speaking(it)) }
             }
-            .createAudioDeviceModule().also { audioDeviceModule = it }
+            .createAudioDeviceModule().also {
+                audioDeviceModule = it
+                if (pushToTalk) it.setMicrophoneMute(muted)
+            }
         return PeerConnectionFactory.builder()
             .setVideoEncoderFactory(encoderFactory)
             .setVideoDecoderFactory(decoderFactory)
@@ -363,6 +378,7 @@ class SkydiveRtcClient(
 
         val pc = f.createPeerConnection(rtcConfig, observer) ?: error("createPeerConnection returned null")
         peerConnection = pc
+        if (pushToTalk) pc.setAudioRecording(!muted)
 
         val vs = videoSource ?: f.createVideoSource(true).also { videoSource = it }
         val vt = videoTrack ?: f.createVideoTrack("video0", vs).also { videoTrack = it }
@@ -370,6 +386,7 @@ class SkydiveRtcClient(
         val asrc = audioSource ?: f.createAudioSource(aConstraints).also { audioSource = it }
         val at = audioTrack ?: f.createAudioTrack("audio0", asrc).also { audioTrack = it }
 
+        if (pushToTalk) at.setEnabled(!muted)
         val videoSender = pc.addTrack(vt, listOf("stream0"))
         pc.addTrack(at, listOf("stream0"))
 

@@ -1,6 +1,8 @@
 package com.skyphone.overlay.ui
 
 import android.annotation.SuppressLint
+import com.skyphone.overlay.service.OverlayService
+import com.skyphone.overlay.service.TalkGate
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
@@ -86,6 +88,28 @@ internal class SessionOverlay(
             updatePanel()
         }
     }
+    private val quick = OverlayService.instance?.quickTalk == true
+    @SuppressLint("ClickableViewAccessibility")
+    private val talk = context.label("按住说", 14, context.ink, true).apply {
+        isVisible = quick
+        gravity = Gravity.CENTER
+        contentDescription = "按住说话，松开停止录音，也可按住音量减键"
+        setSingleLine()
+        setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (OverlayService.instance?.beginTalk(TalkGate.Source.PANEL) == true)
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                }
+                MotionEvent.ACTION_MOVE -> if (event.x < 0 || event.x >= view.width ||
+                    event.y < 0 || event.y >= view.height) OverlayService.instance?.endTalk(TalkGate.Source.PANEL)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL ->
+                    OverlayService.instance?.endTalk(TalkGate.Source.PANEL)
+            }
+            true
+        }
+    }
+
     private val panel = object : LinearLayout(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val insets = currentInsets()
@@ -108,6 +132,7 @@ internal class SessionOverlay(
             val padding = context.dp(4)
             setPadding(padding, padding, padding, padding)
             put(handle, w = 0, weight = 1f)
+            put(talk, w = context.dp(68), h = context.dp(48))
             put(context.label("停止", 15, context.paper, true).apply {
                 contentDescription = "停止会话"
                 setSingleLine()
@@ -152,7 +177,8 @@ internal class SessionOverlay(
     }
 
     fun setMuted(value: Boolean) {
-        muted.isVisible = value
+        muted.isVisible = value && !quick
+        if (quick) talk.text = if (value) "按住说" else "松手停"
     }
 
     fun startTimer(firstReadyAt: Long) {
@@ -240,6 +266,7 @@ internal class SessionOverlay(
     fun bounds(): Rect? = if (panel.isShown && panel.getGlobalVisibleRect(screenBounds)) screenBounds else null
 
     override fun onDetachedFromWindow() {
+        if (quick) OverlayService.instance?.endTalk(TalkGate.Source.PANEL)
         timer.stop()
         touchTracker.reset()
         super.onDetachedFromWindow()

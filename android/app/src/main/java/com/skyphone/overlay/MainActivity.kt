@@ -58,6 +58,7 @@ class MainActivity : Activity() {
     private var opened = SystemClock.elapsedRealtime()
     private var permissionTime = 0L
     private var promptAt = 0L
+    private var quick = false
     private var launchPending = false
     private var grant: Intent? = null
     private var resumingVoice = false
@@ -128,7 +129,10 @@ class MainActivity : Activity() {
     }
 
     private fun handle(intent: Intent) {
+        // Never downgrade a pending press-to-talk grant to an open-mic session.
+        if (capturing || grant != null || (quick && waiting != null)) return
         launchPending = false
+        quick = false
         if (SignIn.isAuthReturn(intent)) {
             intent.data = null
             resumingVoice = false
@@ -140,18 +144,43 @@ class MainActivity : Activity() {
             show(if (!signIn.waiting && !signIn.exchanging && account == Account.READY) Page.HOME else Page.ACCOUNT)
             return
         }
+        if (status.active && intent.action == Intent.ACTION_ASSIST) {
+            if (OverlayService.instance?.quickTalk == true) {
+                toast("已有快捷会话，按住音量减说话")
+                moveTaskToBack(true)
+            } else show(Page.HOME)
+            return
+        }
         if (status.active || intent.action == Intent.ACTION_VIEW) {
             resumingVoice = false
             waiting = null
             capturing = false
             grant = null
             show(Page.HOME)
+        } else if (intent.action == Intent.ACTION_ASSIST &&
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 &&
+            !capturing && waiting == null && prefs.getBoolean("voice_guided", false)) {
+            show(Page.HOME)
+            if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
+            if (rootMode || SkyAccessibilityService.instance == null || !hasMic() || account != Account.READY) {
+                toast("请先完成登录、麦克风授权，并选择无障碍操作方式")
+                return
+            }
+            if (!OverlayService.notificationsVisible(this) &&
+                !(Settings.canDrawOverlays(this) && prefs.getBoolean(SessionOverlay.ENABLED, true))) {
+                toast("请先允许 Skyphone 通知，以便随时停止共享")
+                return
+            }
+            permissionTime = 0
+            cancelled = false
+            quick = true
+            launchPending = true
         } else if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
             intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 &&
             !capturing && waiting == null && prefs.getBoolean("voice_guided", false)) {
             permissionTime = 0
             show(Page.HOME)
-            launchPending = step() == Step.READY
+            // Opening the launcher alone must not start continuous listening.
         }
     }
 
@@ -180,7 +209,8 @@ class MainActivity : Activity() {
                     if (SystemClock.elapsedRealtime() >= accessDeadline) accessDeadline = 0
                     else if (inputReady) {
                         accessDeadline = 0
-                        proceed(step())
+                        if (quick || step() !in setOf(Step.READY, Step.CANCELLED, Step.RETRY)) proceed(step())
+                        else show(Page.HOME)
                         return
                     }
                 }
@@ -237,7 +267,8 @@ class MainActivity : Activity() {
             endPrompt()
             if (!Settings.canDrawOverlays(this)) toast("悬浮窗未开启，可稍后在设置中开启")
         }
-        if (waiting == Step.ACCESS || waiting == Step.MIC) {
+        val wasSetup = waiting == Step.ACCESS || waiting == Step.MIC
+        if (wasSetup) {
             resumingVoice = if (waiting == Step.MIC) hasMic() else inputReady
             if (waiting == Step.ACCESS && !resumingVoice) accessDeadline = SystemClock.elapsedRealtime() + 2000
             endPrompt()
@@ -246,20 +277,36 @@ class MainActivity : Activity() {
             grant = null
             val handoffReceipt = receipt
             receipt = null
-            if (!hasMic() || !inputReady) return
+            val fromQuick = quick
+            quick = false
+            if (!hasMic() || !inputReady || getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
             runCatching {
                 startForegroundService(Intent(this, OverlayService::class.java).apply {
                     action = OverlayService.ACTION_START_SESSION
                     putExtra(OverlayService.EXTRA_RESULT_CODE, RESULT_OK)
                     putExtra(OverlayService.EXTRA_RESULT_DATA, data)
+                    putExtra(OverlayService.EXTRA_QUICK, fromQuick)
                     putExtra("opened", opened)
                     putExtra("permissions", permissionTime)
                     putExtra(FastestAccess.RECEIPT, handoffReceipt)
                 })
+            }.onSuccess {
+                if (fromQuick) moveTaskToBack(true)
             }.onFailure { toast("无法开始会话，请检查麦克风和共享权限") }
             return
         }
         if (resumingVoice || launchPending) {
+            if (wasSetup && resumingVoice && !quick && step() in setOf(Step.READY, Step.CANCELLED, Step.RETRY)) {
+                resumingVoice = false
+                show(Page.HOME)
+                return
+            }
+            if (launchPending && quick && step() !in setOf(Step.READY, Step.CANCELLED, Step.RETRY)) {
+                launchPending = false
+                quick = false
+                show(Page.HOME)
+                return
+            }
             if (launchPending) fastest.beforeAutomaticStart()
             resumingVoice = false
             launchPending = false
@@ -374,8 +421,8 @@ class MainActivity : Activity() {
                 status.active && OverlayService.instance?.overlayVisible == true -> "正在共享屏幕 · 可从悬浮窗停止"
                 status.active && !OverlayService.notificationsVisible(context) -> "通知已关闭，请回到这里停止共享"
                 status.active -> "正在共享屏幕 · 可从通知停止"
-                current == Step.MIC -> "仅在会话期间使用，可随时静音"
-                current == Step.READY -> "确认共享屏幕后即可连续说话"
+                current == Step.MIC -> "仅在会话期间使用，可随时停止"
+                current == Step.READY -> "首页启动为连续语音。用快捷面板或数字助理启动可按住音量减说话。"
                 current == Step.RETRY -> OverlayService.failure
                 else -> ""
             }
@@ -401,7 +448,9 @@ class MainActivity : Activity() {
             val hint = listOfNotNull(if (fast) FastestAccess.NOTICE else null,
                 if (status.active) "切换速度下次会话生效" else null).joinToString(" · ")
             put(label(hint, 15, muted).apply { minimumHeight = dp(28) }, 6)
-            if (sessionControls && current != Step.CONNECTING) {
+            if (sessionControls && OverlayService.instance?.quickTalk == true) {
+                put(label("按住音量减说话，松开停麦。屏幕仍在共享。", 15, muted), 8)
+            } else if (sessionControls && current != Step.CONNECTING) {
                 // Keep Stop attached so a tap immediately after Mute cannot be lost during layout.
                 fun muteLabel(step: Step) = if (step == Step.MUTED) "恢复麦克风" else "静音"
                 lateinit var muteButton: TextView
@@ -423,6 +472,7 @@ class MainActivity : Activity() {
                 checking -> "正在检查 Fastest 资格…"
                 refreshing -> "正在刷新登录状态…"
                 capturing -> "等待授权…"
+                current in setOf(Step.READY, Step.CANCELLED, Step.RETRY) -> "启动连续语音"
                 else -> current.action
             }
             put(button(action, true) {
@@ -485,7 +535,8 @@ class MainActivity : Activity() {
     }
 
     fun beginVoice() {
-        if (checkingRoot) return
+        if (checkingRoot || capturing) return
+        quick = false
         accessDeadline = 0
         opened = SystemClock.elapsedRealtime()
         permissionTime = 0
@@ -649,6 +700,10 @@ class MainActivity : Activity() {
             capturing = false
             cancelled = resultCode != RESULT_OK || data == null
             if (!cancelled) grant = data
+            else if (quick) {
+                quick = false
+                moveTaskToBack(true)
+            }
             show(Page.HOME)
         }
     }
