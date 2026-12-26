@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Skyphone Samsung</string>
+    <string name="quick_tile_label">Samsung 按住说话</string>
+    <string name="accessibility_service_label">Skyphone Samsung 操作助手</string>
+</resources>

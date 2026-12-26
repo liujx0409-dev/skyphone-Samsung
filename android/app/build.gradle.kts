@@ -14,6 +14,7 @@ android {
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets"))
     namespace = "com.skyphone.overlay"
     compileSdk = 36
+    buildFeatures { buildConfig = true }
 
     defaultConfig {
         applicationId = "com.skyphone.overlay"
@@ -21,11 +22,18 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        manifestPlaceholders["callbackScheme"] = "skyphone"
+        buildConfigField("String", "CALLBACK_SCHEME", "\"skyphone\"")
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
+            // Keep the previous PTT installation and its local account data intact.
+            applicationIdSuffix = ".samsung.debug"
+            versionNameSuffix = "-samsung-ptt.1"
+            val scheme = "skyphone-samsung-debug"
+            manifestPlaceholders["callbackScheme"] = scheme
+            buildConfigField("String", "CALLBACK_SCHEME", "\"$scheme\"")
             isDebuggable = true
         }
         release {

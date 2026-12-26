@@ -54,7 +54,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="skyphone" android:host="auth" />
+                <data android:scheme="${callbackScheme}" android:host="auth" />
             </intent-filter>
         </activity>
 
@@ -62,7 +62,7 @@
             android:name=".service.QuickTalkTile"
             android:exported="true"
             android:icon="@drawable/mark"
-            android:label="Skyphone 按住说话"
+            android:label="@string/quick_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

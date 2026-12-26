@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import com.skyphone.overlay.BuildConfig
 import com.skyphone.overlay.OverlayLog
 import com.skyphone.overlay.service.SignInService
 import kotlinx.coroutines.CancellationException
@@ -25,7 +26,7 @@ import kotlin.coroutines.resume
 class SignIn private constructor(private val context: Context) {
     companion object {
         const val ACTION_RETURN = "com.skyphone.overlay.SIGN_IN_RETURN"
-        const val CALLBACK_SCHEME = "skyphone"
+        const val CALLBACK_SCHEME = BuildConfig.CALLBACK_SCHEME
         const val CALLBACK_HOST = "auth"
 
         private var instance: SignIn? = null
@@ -105,6 +106,7 @@ class SignIn private constructor(private val context: Context) {
         try {
             val server = LoopbackServer(
                 expectedState = attempt.state,
+                deepLinkUrl = "$CALLBACK_SCHEME://$CALLBACK_HOST/done",
                 onResult = { result -> mainHandler.post { onLoopbackResult(result) } },
                 onTimeout = { mainHandler.post { expirePending() } },
             )
